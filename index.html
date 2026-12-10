@@ -524,6 +524,8 @@
         let menuData = [], cart = [];
         let currentTotal = 0; 
         let deferredPrompt;
+        let lastRawCsvText = "";
+        let isFetchingSheet = false;
         
         let birdCounts = {}; 
         let generalKiloCounts = {};
@@ -627,52 +629,105 @@
             }, 35);
         }
 
+        function parseMenuCsv(data) {
+            const rows = data.split('\n').slice(1);
+            return rows.map(row => {
+                const col = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
+                return { 
+                    category: col[0], 
+                    name: col[1], 
+                    price: col[2],
+                    img: `${IMAGES_PATH}${col[1]}.jpg` 
+                };
+            }).filter(i => i.name && i.category);
+        }
+
+        async function fetchSheetData(isSilentRefresh = false) {
+            if (isFetchingSheet) return;
+            isFetchingSheet = true;
+            try {
+                const sep = csvUrl.includes('?') ? '&' : '?';
+                const cacheBuster = `${sep}t=${Date.now()}&r=${Math.random().toString(36).slice(2, 8)}`;
+                const response = await fetch(csvUrl + cacheBuster, {
+                    cache: 'no-store',
+                    headers: {
+                        'Cache-Control': 'no-cache, no-store, must-revalidate',
+                        'Pragma': 'no-cache'
+                    }
+                });
+                const data = await response.text();
+                if (!data || !data.trim()) return;
+
+                if (data !== lastRawCsvText) {
+                    lastRawCsvText = data;
+                    menuData = parseMenuCsv(data);
+
+                    if (!isSilentRefresh) {
+                        renderNav();
+                    } else {
+                        const prevCat = window.currentSelectedCategory;
+                        renderNav(prevCat);
+                        if (prevCat && [...new Set(menuData.map(item => item.category))].includes(prevCat)) {
+                            filterCat(prevCat);
+                        }
+                        if (document.getElementById('adminModal').style.display === 'flex' && window.currentAdminTab === 'items') {
+                            window.renderAdminControlList();
+                        }
+                    }
+                }
+            } catch (e) {
+            } finally {
+                isFetchingSheet = false;
+            }
+        }
+
         async function loadMenu() {
             startCreativeCounter();
 
             try {
-                const cacheBuster = `&t=${new Date().getTime()}`;
-                const response = await fetch(csvUrl + cacheBuster, { cache: 'no-store' });
-                const data = await response.text();
-                const rows = data.split('\n').slice(1);
-                
-                menuData = rows.map(row => {
-                    const col = row.split(',').map(c => c.trim().replace(/^"|"$/g, ''));
-                    return { 
-                        category: col[0], 
-                        name: col[1], 
-                        price: col[2],
-                        img: `${IMAGES_PATH}${col[1]}.jpg` 
-                    };
-                }).filter(i => i.name && i.category);
-                
-                renderNav();
-
+                await fetchSheetData(false);
+            } catch (e) {
+            } finally {
                 setTimeout(() => {
                     document.getElementById('splash-screen').classList.add('splash-hidden');
-                    initPWA(); 
+                    initPWA();
                 }, 3800);
-
-            } catch (e) { 
-                setTimeout(() => document.getElementById('splash-screen').classList.add('splash-hidden'), 3800);
             }
         }
 
-        function renderNav() {
+        setInterval(() => {
+            if (!document.hidden) {
+                fetchSheetData(true);
+            }
+        }, 15000);
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden) {
+                fetchSheetData(true);
+            }
+        });
+
+        window.addEventListener('online', () => {
+            fetchSheetData(true);
+        });
+
+        function renderNav(preferredCat) {
             const uniqueCats = [...new Set(menuData.map(item => item.category))];
             const catNavEl = document.getElementById('catNav');
             
             if (uniqueCats.length <= 3) catNavEl.classList.add('few-items');
             else catNavEl.classList.remove('few-items');
 
-            catNavEl.innerHTML = uniqueCats.map((cat, idx) => `
-                <div class="cat-item ${idx === 0 ? 'active' : ''}" onclick="filterCat('${cat}', this)">
+            const activeCat = (preferredCat && uniqueCats.includes(preferredCat)) ? preferredCat : uniqueCats[0];
+
+            catNavEl.innerHTML = uniqueCats.map((cat) => `
+                <div class="cat-item ${cat === activeCat ? 'active' : ''}" onclick="filterCat('${cat}', this)">
                     <div class="cat-img-box"><img src="${IMAGES_PATH}${cat}.jpg" onerror="this.src='${IMAGES_PATH}default.jpg'"></div>
                     <span>${cat}</span>
                 </div>
             `).join('');
             
-            if (uniqueCats.length > 0) filterCat(uniqueCats[0]);
+            if (activeCat && !preferredCat) filterCat(activeCat);
         }
 
         function isBirdsCategory(item) {
@@ -1228,6 +1283,7 @@
         function initPWA() {
             if ('serviceWorker' in navigator) {
                 navigator.serviceWorker.register('sw.js').then(reg => {
+                    reg.update();
                     reg.onupdatefound = () => {
                         const installingWorker = reg.installing;
                         installingWorker.onstatechange = () => {
