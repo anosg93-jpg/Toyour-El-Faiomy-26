@@ -1,4 +1,4 @@
-const CACHE_NAME = 'toyor-el-fayoumi-v12';
+const CACHE_NAME = 'toyor-el-fayoumi-v13';
 const urlsToCache = [
   './',
   './index.html',
